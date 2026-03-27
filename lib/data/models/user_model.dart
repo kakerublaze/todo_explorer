@@ -24,13 +24,17 @@ class UserModel {
     name = json['name'];
     username = json['username'];
     email = json['email'];
-    address = json['address'] != null
-        ? Address.fromJson(json['address'])
-        : null;
+    // address = json['address'] != null
+    //     ? Address.fromJson(json['address'])
+    //     : null;
     phone = json['phone'];
     website = json['website'];
+    address = json['address'] != null
+        ? Address.fromJson(Map<String, dynamic>.from(json['address']))
+        : null;
+
     company = json['company'] != null
-        ? Company.fromJson(json['company'])
+        ? Company.fromJson(Map<String, dynamic>.from(json['company']))
         : null;
   }
 
@@ -66,7 +70,10 @@ class Address {
     suite = json['suite'];
     city = json['city'];
     zipcode = json['zipcode'];
-    geo = json['geo'] != null ? Geo.fromJson(json['geo']) : null;
+    geo = json['geo'] != null
+        ? Geo.fromJson(Map<String, dynamic>.from(json['geo']))
+        : null;
+    // geo = json['geo'] != null ? Geo.fromJson(json['geo']) : null;
   }
 
   Map<String, dynamic> toJson() {
