@@ -116,9 +116,7 @@ class TodoItemWidget extends StatelessWidget {
                       ),
                     ),
                   ],
-                ).onTap(() {
-                  onUserTap;
-                }),
+                ).onTap(onUserTap ?? () {}),
               ],
             ),
           ),
