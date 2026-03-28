@@ -3,48 +3,49 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:todo_explorer/core/utils/exports.dart';
-import 'package:todo_explorer/data/local_data/hive_keys.dart';
+import 'package:todo_explorer/data/local/cache_service.dart';
 import 'package:todo_explorer/data/models/user_model.dart';
+import 'package:todo_explorer/data/services/rest_services.dart';
 
 class HomeScreenController extends GetxController {
   final RestServices restServices = Get.find();
+  final CacheService cacheService = Get.find();
+  late final Connectivity _connectivity;
 
   RxList<UserModel> userList = <UserModel>[].obs;
   RxList<TodoModel> todoList = <TodoModel>[].obs;
   RxSet<int> favoriteIds = <int>{}.obs;
   final ScrollController scrollController = ScrollController();
+
   RxBool showScrollToTop = false.obs;
   RxBool searchAsFilter = false.obs;
   RxBool isOnline = true.obs;
   RxBool isSynced = true.obs;
-  late final Connectivity _connectivity;
-  final box = Hive.box('appBox');
-  // 🔍 Search
+
   RxString searchQuery = ''.obs;
-
-  // 🎯 Filter
   Rx<TodoFilter> selectedFilter = TodoFilter.all.obs;
-
-  // 🔽 Sort
   Rx<SortType> sortType = SortType.none.obs;
+
+  // Logic
 
   List<TodoModel> get visibleTodos {
     List<TodoModel> list = List.from(todoList);
 
-    final isSearching = searchQuery.value.isNotEmpty;
-
-    // 🎯 FILTER (always applied)
-    if (selectedFilter.value == TodoFilter.completed) {
-      list = list.where((e) => e.completed == true).toList();
-    } else if (selectedFilter.value == TodoFilter.pending) {
-      list = list.where((e) => e.completed == false).toList();
-    } else if (selectedFilter.value == TodoFilter.favorites) {
-      list = list.where((e) => favoriteIds.contains(e.id)).toList();
+    switch (selectedFilter.value) {
+      case TodoFilter.completed:
+        list = list.where((e) => e.completed == true).toList();
+        break;
+      case TodoFilter.pending:
+        list = list.where((e) => e.completed == false).toList();
+        break;
+      case TodoFilter.favorites:
+        list = list.where((e) => favoriteIds.contains(e.id)).toList();
+        break;
+      default:
+        break;
     }
 
-    // 🔍 SEARCH LOGIC
-    if (searchAsFilter.value && isSearching) {
-      // 👉 ONLY show searched items
+    if (searchAsFilter.value && searchQuery.value.isNotEmpty) {
       list = list
           .where(
             (e) => (e.title ?? '').toLowerCase().contains(
@@ -54,7 +55,6 @@ class HomeScreenController extends GetxController {
           .toList();
     }
 
-    // 🔽 SORT
     switch (sortType.value) {
       case SortType.titleAsc:
         list.sort((a, b) => (a.title ?? '').compareTo(b.title ?? ''));
@@ -83,22 +83,75 @@ class HomeScreenController extends GetxController {
     return list;
   }
 
+  bool isSearchMatch(TodoModel todo) =>
+      searchQuery.value.isNotEmpty &&
+      (todo.title ?? '').toLowerCase().contains(
+        searchQuery.value.toLowerCase(),
+      );
+
+  UserModel? getUserById(int? id) {
+    try {
+      return userList.firstWhere((e) => e.id == id);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Cache
+
+  void loadFromCache() {
+    final todos = cacheService.getTodos();
+    if (todos != null) {
+      todoList.assignAll(
+        todos
+            .map((e) => TodoModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+    }
+
+    final users = cacheService.getUsers();
+    if (users != null) {
+      userList.assignAll(
+        users
+            .map((e) => UserModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+    }
+
+    final favorites = cacheService.getFavorites();
+    if (favorites != null) favoriteIds.addAll(favorites);
+
+    searchAsFilter.value = cacheService.getSearchToggle();
+
+    final filter = cacheService.getFilter();
+    if (filter != null) {
+      selectedFilter.value = TodoFilter.values.firstWhere(
+        (e) => e.name == filter,
+      );
+    }
+
+    final sort = cacheService.getSort();
+    if (sort != null) {
+      sortType.value = SortType.values.firstWhere((e) => e.name == sort);
+    }
+  }
+
+  void toggleFavorite(int id) {
+    favoriteIds.contains(id) ? favoriteIds.remove(id) : favoriteIds.add(id);
+    cacheService.saveFavorites(favoriteIds.toList());
+  }
+
+  // Network
+
   void initConnectivity() async {
     _connectivity = Connectivity();
 
-    // ✅ Initial check
     final results = await _connectivity.checkConnectivity();
     isOnline.value = results.any((r) => r != ConnectivityResult.none);
 
-    // 🔄 Listen for changes
     _connectivity.onConnectivityChanged.listen((results) {
-      final online = results.any((r) => r != ConnectivityResult.none);
-
-      isOnline.value = online;
-
-      if (online) {
-        syncData();
-      }
+      isOnline.value = results.any((r) => r != ConnectivityResult.none);
+      if (isOnline.value) syncData();
     });
   }
 
@@ -109,205 +162,82 @@ class HomeScreenController extends GetxController {
     }
 
     isSynced.value = false;
-
     try {
-      await Future.wait([getTodos(), getUsers()]);
-
+      await Future.wait([_fetchTodos(), _fetchUsers()]);
       isSynced.value = true;
     } catch (_) {
       isSynced.value = false;
     }
   }
 
-  Future<void> getTodos() async {
-    if (!isOnline.value) {
-      debugPrint("🚫 No internet → skipping todos API");
-      return;
-    }
-
+  Future<void> _fetchTodos() async {
+    if (!isOnline.value) return;
     try {
       final response = await restServices.getResponse(
         uri: ServiceConfiguration.getTodo,
         method: Method.get,
       );
-
       if (response != '') {
-        final List decoded = json.decode(response);
-
-        final list = decoded.map((e) => TodoModel.fromJson(e)).toList();
-
+        final list = (json.decode(response) as List)
+            .map((e) => TodoModel.fromJson(e))
+            .toList();
         todoList.assignAll(list);
-
-        saveTodos(list); // 💾 cache
+        cacheService.saveTodos(list.map((e) => e.toJson()).toList());
       }
-
-      isSynced.value = true;
     } catch (_) {
       isSynced.value = false;
     }
   }
 
-  Future<void> getUsers() async {
-    if (!isOnline.value) {
-      debugPrint("🚫 No internet → skipping users API");
-      return;
-    }
-
+  Future<void> _fetchUsers() async {
+    if (!isOnline.value) return;
     try {
       final response = await restServices.getResponse(
         uri: ServiceConfiguration.getUsers,
         method: Method.get,
       );
-
       if (response != '') {
-        final List decoded = json.decode(response);
-
-        final list = decoded.map((e) => UserModel.fromJson(e)).toList();
-
+        final list = (json.decode(response) as List)
+            .map((e) => UserModel.fromJson(e))
+            .toList();
         userList.assignAll(list);
-
-        saveUsers(list); // 💾 cache
+        cacheService.saveUsers(list.map((e) => e.toJson()).toList());
       }
-
-      isSynced.value = true;
     } catch (_) {
       isSynced.value = false;
     }
   }
 
-  UserModel? getUserById(int? id) {
-    try {
-      return userList.firstWhere((e) => e.id == id);
-    } catch (_) {
-      return null; // ✅ safe fallback
-    }
-  }
+  // Scroll
 
-  void loadFavorites() {
-    final List? stored = box.get('favorites');
+  void scrollToTop() => scrollController.animateTo(
+    0,
+    duration: const Duration(milliseconds: 400),
+    curve: Curves.easeInOut,
+  );
 
-    if (stored != null) {
-      favoriteIds.addAll(stored.cast<int>());
-    }
-  }
-
-  void loadTodosFromCache() {
-    final List? stored = box.get(HiveKeys.todos);
-
-    if (stored != null) {
-      todoList.assignAll(
-        stored
-            .map((e) => TodoModel.fromJson(Map<String, dynamic>.from(e)))
-            .toList(),
-      );
-    }
-  }
-
-  void loadUsersFromCache() {
-    final List? stored = box.get(HiveKeys.users);
-
-    if (stored != null) {
-    userList.assignAll(
-        stored
-            .map((e) => UserModel.fromJson(Map<String, dynamic>.from(e)))
-            .toList(),
-      );
-    }
-  }
-
-  void loadToggle() {
-    searchAsFilter.value = box.get(HiveKeys.searchToggle, defaultValue: false);
-  }
-
-  void loadFilter() {
-    final value = box.get(HiveKeys.filter);
-    if (value != null) {
-      selectedFilter.value = TodoFilter.values.firstWhere(
-        (e) => e.name == value,
-      );
-    }
-  }
-
-  void loadSort() {
-    final value = box.get(HiveKeys.sort);
-    if (value != null) {
-      sortType.value = SortType.values.firstWhere((e) => e.name == value);
-    }
-  }
-
-  void saveSort() {
-    box.put(HiveKeys.sort, sortType.value.name);
-  }
-
-  void saveFilter() {
-    box.put(HiveKeys.filter, selectedFilter.value.name);
-  }
-
-  void saveToggle() {
-    box.put(HiveKeys.searchToggle, searchAsFilter.value);
-  }
-
-  void saveUsers(List<UserModel> list) {
-    final encoded = list.map((e) => e.toJson()).toList();
-    box.put(HiveKeys.users, encoded);
-  }
-
-  void saveFavorites() {
-    box.put('favorites', favoriteIds.toList());
-  }
-
-  void saveTodos(List<TodoModel> list) {
-    final encoded = list.map((e) => e.toJson()).toList();
-    box.put(HiveKeys.todos, encoded);
-  }
-
-  void toggleFavorite(int id) {
-    if (favoriteIds.contains(id)) {
-      favoriteIds.remove(id);
-    } else {
-      favoriteIds.add(id);
-    }
-    saveFavorites();
-  }
-
-  void scrollToTop() {
-    scrollController.animateTo(
-      0,
-      duration: const Duration(milliseconds: 400),
-      curve: Curves.easeInOut,
-    );
-  }
+  // Lifecycle
 
   @override
   void onInit() {
     super.onInit();
-    // 🔥 Load cache first (instant UI)
-    loadTodosFromCache();
-    loadUsersFromCache();
-    loadFavorites();
-    loadToggle();
-    loadFilter();
-    loadSort();
-
-    // 🔄 Then fetch fresh data
-    getTodos();
-    getUsers();
-
-    // 💾 Auto-save on change
-    ever(searchAsFilter, (_) => saveToggle());
-    ever(selectedFilter, (_) => saveFilter());
-    ever(sortType, (_) => saveSort());
-
-    initConnectivity();
+    loadFromCache();
     syncData();
+    initConnectivity();
 
-    scrollController.addListener(() {
-      if (scrollController.offset > 100) {
-        showScrollToTop.value = true;
-      } else {
-        showScrollToTop.value = false;
-      }
-    });
+    ever(
+      searchAsFilter,
+      (_) => cacheService.saveSearchToggle(searchAsFilter.value),
+    );
+    ever(
+      selectedFilter,
+      (_) => cacheService.saveFilter(selectedFilter.value.name),
+    );
+    ever(sortType, (_) => cacheService.saveSort(sortType.value.name));
+
+    scrollController.addListener(
+      () => showScrollToTop.value = scrollController.offset > 100,
+    );
   }
 
   @override

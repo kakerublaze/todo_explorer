@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:todo_explorer/core/themes/app_theme.dart';
 import 'package:todo_explorer/core/utils/exports.dart';
 import 'package:todo_explorer/routes/app_pages.dart';
 
@@ -23,7 +24,7 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return GetMaterialApp(
       title: AppConstants.appName,
-      // theme: AppTheme.lightTheme,
+      theme: AppTheme.lightTheme,
       initialRoute: AppPages.initialRoute,
       getPages: AppPages.routes,
       builder: (context, child) {
