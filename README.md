@@ -2,8 +2,11 @@
 
 A Flutter app that fetches todos from [JSONPlaceholder](https://jsonplaceholder.typicode.com/todos/), displays them in a clean card-based UI, and supports filtering, sorting, searching, favorites, and offline caching — all with real-time connectivity awareness.
 
+[![Download APK](https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android)](https://appho.st/d/v8VUf2kU)
+ 
+> **Try it now** — download and install the APK directly on any Android device.
+ 
 ---
-
 ## ✨ Features
 
 | Feature | Details |
